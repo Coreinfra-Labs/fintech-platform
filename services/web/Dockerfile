@@ -8,6 +8,8 @@ RUN pnpm install --frozen-lockfile --filter web...
 WORKDIR /app/services/web
 ARG VITE_API_URL=http://localhost:3000/api
 ENV VITE_API_URL=${VITE_API_URL}
+ARG VITE_OTEL_EXPORTER_OTLP_ENDPOINT=/otel/v1/traces
+ENV VITE_OTEL_EXPORTER_OTLP_ENDPOINT=${VITE_OTEL_EXPORTER_OTLP_ENDPOINT}
 RUN pnpm run build
 
 # Stage 2: Serve the built app with a lightweight web server
