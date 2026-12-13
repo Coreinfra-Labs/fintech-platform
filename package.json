@@ -54,17 +54,11 @@
   "dependencies": {
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/auto-instrumentations-node": "^0.82.0",
-    "@opentelemetry/context-zone": "^3.0.0",
     "@opentelemetry/exporter-metrics-otlp-proto": "^0.300.0",
     "@opentelemetry/exporter-prometheus": "^0.300.0",
     "@opentelemetry/exporter-trace-otlp-grpc": "^0.300.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.300.0",
-    "@opentelemetry/instrumentation": "^0.300.0",
-    "@opentelemetry/instrumentation-fetch": "^0.300.0",
     "@opentelemetry/resources": "^3.0.0",
     "@opentelemetry/sdk-node": "^0.300.0",
-    "@opentelemetry/sdk-trace-base": "^2.12.0",
-    "@opentelemetry/sdk-trace-web": "^2.12.0",
     "@opentelemetry/semantic-conventions": "^1.44.0",
     "axios": "^1.6.2",
     "bcryptjs": "^2.4.3",
@@ -135,6 +129,11 @@
       "brace-expansion@>=4.0.0 <5.0.11": ">=5.0.11",
       "brace-expansion@>=4.0.0 <5.0.10": ">=5.0.10",
       "nodemailer@<=10.0.5": ">=10.0.6",
+      "cross-spawn@7.0.6": "7.1.1",
+      "http-proxy-middleware@4.2.1": "4.2.2",
+      "minimatch@>=11.0.0 <11.0.8": "11.0.8",
+      "ws@7.5.13": "7.5.14",
+      "ws@8.22.0": "8.23.0",
       "axios@>=1.7.0 <1.20.0": ">=1.20.0",
       "axios@>=1.0.0 <1.20.0": ">=1.20.0",
       "axios@>=1.16.1 <1.20.0": ">=1.20.0",
@@ -158,7 +157,7 @@
       "joi@>=17.1.1 <17.13.9": ">=17.13.9",
       "glob@>=9.0.0 <=14.0.1": ">=14.0.2",
       "node-forge@<=1.4.0": ">=1.4.1",
-      "minimatch@>=7.0.0 <11.0.1": ">=11.0.1"
+      "minimatch@>=7.0.0 <11.0.1": "11.0.8"
     }
   }
 }
