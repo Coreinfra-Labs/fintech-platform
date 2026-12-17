@@ -44,6 +44,46 @@ roles, repository access, GitHub environments, and required secrets must be
 configured and the workflows tested before deployment. No Helm chart or
 `docker-compose.prod.yaml` is checked in.
 
+## Human-readable terminal deployment
+
+Use `scripts/deploy-release.sh` to avoid typing deployment JSON in the GitHub
+Actions form. It only constructs the existing `action` and `selection` inputs;
+it does not change or bypass the deployment workflow logic.
+
+First, run GitHub CLI authentication:
+
+```bash
+gh auth login
+```
+
+List available releases:
+
+```bash
+./scripts/deploy-release.sh dev list
+./scripts/deploy-release.sh staging list
+./scripts/deploy-release.sh production list
+```
+
+Deploy the latest release of every service:
+
+```bash
+./scripts/deploy-release.sh dev all
+./scripts/deploy-release.sh staging all
+./scripts/deploy-release.sh production all
+```
+
+Deploy one or more named release IDs:
+
+```bash
+./scripts/deploy-release.sh production release \
+  payment-service-v1.2.0-abcdef0
+```
+
+Running the script with no arguments opens a short terminal menu. Running it
+with an environment but no action also prompts for `list`, `all`, or `release`.
+The script prints the workflow URL after dispatch; the workflow run remains the
+source of truth for validation and deployment logs.
+
 ## Database migrations
 
 Service Flyway migrations are stored in
