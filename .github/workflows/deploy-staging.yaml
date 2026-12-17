@@ -3,19 +3,22 @@ name: Deploy Staging
 on:
   workflow_dispatch:
     inputs:
-      release_run_id:
-        description: Successful Release workflow run ID from the develop branch
+      action:
+        description: Discover available releases or deploy a selection
         required: true
+        type: choice
+        options:
+          - list
+          - deploy
+      selection:
+        description: 'Deployment selection JSON, for example {"releases":[{"release_id":"payment-service-v1.2.0-abcdef0"}]} or {"all":true}'
+        required: false
         type: string
 
 permissions:
   contents: read
   actions: read
   id-token: write
-
-concurrency:
-  group: staging
-  cancel-in-progress: false
 
 env:
   AWS_REGION: us-east-1
@@ -25,11 +28,142 @@ env:
 
 jobs:
 
-  promote:
-
-    name: Promote Release To Staging
-
+  list-releases:
+    name: Discover Available Staging Releases
+    if: inputs.action == 'list'
     runs-on: ubuntu-latest
+    steps:
+      - name: Discover release artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          WORKFLOW_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-pipeline.yaml" --jq '.id')
+          TMP=$(mktemp -d)
+          trap 'rm -rf "$TMP"' EXIT
+          echo '[]' > "$TMP/releases.json"
+
+          while IFS=$'\t' read -r RUN_ID BRANCH; do
+            [[ -n "$RUN_ID" && "$BRANCH" == "develop" ]] || continue
+            while IFS= read -r ARTIFACT; do
+              [[ -n "$ARTIFACT" ]] || continue
+              rm -rf "$TMP/$RUN_ID"
+              gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$TMP/$RUN_ID" || continue
+              FILE="$TMP/$RUN_ID/release.json"
+              [[ -f "$FILE" ]] || continue
+              if ! jq -e --arg run "$RUN_ID" --arg repo "$GITHUB_REPOSITORY" '
+                .release_run_id == $run and .source_repository == $repo and
+                .source_branch == "develop" and
+                (.service | type == "string") and
+                (.version | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+                (.digest | test("^sha256:[a-f0-9]{64}$")) and
+                (.commit | test("^[a-f0-9]{40}$")) and
+                (.image_tag | type == "string") and (.release_id | type == "string")
+              ' "$FILE" >/dev/null; then
+                continue
+              fi
+              jq -c --arg run "$RUN_ID" '
+                {release_id,release_run_id:$run,service,version,digest,image_tag,commit}
+              ' "$FILE" |
+                jq -c --slurpfile existing "$TMP/releases.json" '$existing[0] + [.]' > "$TMP/next.json"
+              mv "$TMP/next.json" "$TMP/releases.json"
+            done < <(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" \
+              --jq '.artifacts[]? | select(.expired == false) | select(.name | startswith("release-")) | .name')
+          done < <(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_ID/runs?branch=develop&status=completed&per_page=100" \
+            --jq '.workflow_runs[]? | select(.conclusion == "success") | [.id,.head_branch] | @tsv')
+
+          RELEASES=$(jq 'unique_by(.release_id)' "$TMP/releases.json")
+          echo "## Available successful releases" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Latest | Service | Version | Release ID | Digest |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          declare -A LATEST_SEEN=()
+          while IFS=$'\t' read -r SERVICE RELEASE_ID VERSION DIGEST; do
+            MARKER=""
+            if [[ -z "${LATEST_SEEN[$SERVICE]:-}" ]]; then MARKER="yes"; LATEST_SEEN[$SERVICE]=1; fi
+            echo "| $MARKER | \`$SERVICE\` | \`$VERSION\` | \`$RELEASE_ID\` | \`$DIGEST\` |" >> "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r 'sort_by(.service, (.release_run_id | tonumber)) | reverse |
+            .[] | [.service,.release_id,.version,.digest] | @tsv' <<< "$RELEASES")
+          echo "Use {\"all\":true} or {\"releases\":[{\"release_id\":\"...\"}]}." >> "$GITHUB_STEP_SUMMARY"
+
+  prepare:
+    name: Resolve Staging Release Selection
+    if: inputs.action == 'deploy'
+    runs-on: ubuntu-latest
+    outputs:
+      releases: ${{ steps.resolve.outputs.releases }}
+    steps:
+      - name: Resolve selection
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELECTION: ${{ inputs.selection }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SELECTION" ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<< "$SELECTION"; then
+            echo "ERROR: selection must be valid JSON."; exit 1
+          fi
+          WORKFLOW_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-pipeline.yaml" --jq '.id')
+          TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+          echo '[]' > "$TMP/releases.json"
+          while IFS=$'\t' read -r RUN_ID BRANCH; do
+            [[ -n "$RUN_ID" && "$BRANCH" == "develop" ]] || continue
+            while IFS= read -r ARTIFACT; do
+              [[ -n "$ARTIFACT" ]] || continue
+              rm -rf "$TMP/$RUN_ID"
+              gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$TMP/$RUN_ID" || continue
+              FILE="$TMP/$RUN_ID/release.json"; [[ -f "$FILE" ]] || continue
+              if ! jq -e --arg run "$RUN_ID" --arg repo "$GITHUB_REPOSITORY" '
+                .release_run_id == $run and .source_repository == $repo and .source_branch == "develop" and
+                (.service | test("^[a-z0-9]+(-[a-z0-9]+)*$")) and
+                (.version | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+                (.digest | test("^sha256:[a-f0-9]{64}$")) and
+                (.commit | test("^[a-f0-9]{40}$")) and
+                (.image_tag | type == "string") and (.release_id | type == "string")
+              ' "$FILE" >/dev/null; then continue; fi
+              jq -c --arg run "$RUN_ID" '{release_id,release_run_id:$run,service,version,digest,image_tag,commit}' "$FILE" |
+                jq -c --slurpfile existing "$TMP/releases.json" '$existing[0] + [.]' > "$TMP/next.json"
+              mv "$TMP/next.json" "$TMP/releases.json"
+            done < <(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[]? | select(.expired == false) | select(.name | startswith("release-")) | .name')
+          done < <(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_ID/runs?branch=develop&status=completed&per_page=100" --jq '.workflow_runs[]? | select(.conclusion == "success") | [.id,.head_branch] | @tsv')
+          MANIFEST=$(jq 'unique_by(.release_id)' "$TMP/releases.json")
+
+          if jq -e '.all == true' >/dev/null <<< "$SELECTION"; then
+            if jq -e 'has("releases")' >/dev/null <<< "$SELECTION"; then echo "ERROR: Cannot combine all and explicit releases."; exit 1; fi
+            SELECTED=$(jq '[sort_by(.service, (.release_run_id | tonumber)) | reverse | group_by(.service)[] | .[0]]' <<< "$MANIFEST")
+          else
+            if ! jq -e '(.releases | type == "array") and (.releases | length > 0) and
+              (.releases | all(.release_id? | type == "string"))' >/dev/null <<< "$SELECTION"; then
+              echo "ERROR: Provide a non-empty releases array of release_id values."; exit 1
+            fi
+            IDS=$(jq -c '.releases | map(.release_id) | unique' <<< "$SELECTION")
+            if [[ $(jq 'length' <<< "$IDS") -ne $(jq '.releases | length' <<< "$SELECTION") ]]; then
+              echo "ERROR: Duplicate release_id selection."; exit 1
+            fi
+            SELECTED=$(jq --argjson ids "$IDS" '[.[] | select(.release_id as $id | $ids | index($id))]' <<< "$MANIFEST")
+          fi
+          [[ "$(jq 'length' <<< "$SELECTED")" -gt 0 ]] || { echo "ERROR: No valid release matched."; exit 1; }
+          if [[ "$(jq 'length' <<< "$SELECTED")" -ne "$(jq '[.[].service] | unique | length' <<< "$SELECTED")" ]]; then
+            echo "ERROR: Multiple releases target the same service."; exit 1
+          fi
+          echo "releases=$(jq -c '.' <<< "$SELECTED")" >> "$GITHUB_OUTPUT"
+
+  promote:
+    name: Promote ${{ matrix.release.service }} To Staging
+    if: inputs.action == 'deploy'
+    needs: prepare
+    runs-on: ubuntu-latest
+
+    concurrency:
+      group: staging-deployment-${{ matrix.release.service }}
+      cancel-in-progress: false
+
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.prepare.outputs.releases) }}
 
     environment:
       name: staging
@@ -51,7 +185,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+          RELEASE_RUN_ID: ${{ matrix.release.release_run_id }}
         run: |
           set -euo pipefail
 
@@ -136,7 +270,7 @@ jobs:
           merge-multiple: true
           path: release
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.release_run_id }}
+          run-id: ${{ matrix.release.release_run_id }}
 
       #################################################
       # 4. Read Release Metadata
@@ -211,7 +345,7 @@ jobs:
       - name: Validate Release Identity
         shell: bash
         env:
-          TRIGGER_RUN_ID: ${{ inputs.release_run_id }}
+          TRIGGER_RUN_ID: ${{ matrix.release.release_run_id }}
         run: |
 
           set -euo pipefail
@@ -254,6 +388,15 @@ jobs:
 
           if [[ ! "$COMMIT" =~ ^[a-f0-9]{40}$ ]]; then
             echo "ERROR: Invalid source commit SHA."
+            exit 1
+          fi
+
+          if [[ "$SERVICE" != "${{ matrix.release.service }}" ||
+                "$VERSION" != "${{ matrix.release.version }}" ||
+                "$DIGEST" != "${{ matrix.release.digest }}" ||
+                "$IMAGE_TAG" != "${{ matrix.release.image_tag }}" ||
+                "$RELEASE_ID" != "${{ matrix.release.release_id }}" ]]; then
+            echo "ERROR: Downloaded metadata does not match the resolved release selection."
             exit 1
           fi
 

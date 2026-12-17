@@ -10,8 +10,8 @@ on:
         options:
           - list
           - deploy
-      release_run_ids:
-        description: Required for deploy; comma-separated Release run IDs from list mode
+      selection:
+        description: 'Deployment selection JSON, for example {"releases":[{"service":"payment-service","release_id":"payment-service-v1.2.0-abcdef0"}]} or {"all":true}'
         required: false
         type: string
 
@@ -28,14 +28,12 @@ env:
 jobs:
 
   list-releases:
-
-    name: List Successful Dev Releases
+    name: Discover Available Releases
     if: inputs.action == 'list'
     runs-on: ubuntu-latest
 
     steps:
-
-      - name: List release images and digests
+      - name: Discover release artifacts
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,68 +44,93 @@ jobs:
             "repos/$GITHUB_REPOSITORY/actions/workflows/release-pipeline.yaml" \
             --jq '.id')
 
-          RUNS=$(gh api \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/$RELEASE_WORKFLOW_ID/runs?branch=develop&status=completed&per_page=100")
-
-          echo "## Successful releases from develop" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Available successful releases from develop" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "| # | Release run ID | Service | Version | Digest |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---:|---:|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Latest | Service | Version | Release ID | Image digest |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
 
           DOWNLOAD_ROOT=$(mktemp -d)
           trap 'rm -rf "$DOWNLOAD_ROOT"' EXIT
+          DISCOVERED="$DOWNLOAD_ROOT/discovered.json"
+          echo '[]' > "$DISCOVERED"
 
-          INDEX=0
-          while IFS= read -r RUN_ID; do
+          while IFS=$'\t' read -r RUN_ID HEAD_BRANCH; do
             [[ -n "$RUN_ID" ]] || continue
+            [[ "$HEAD_BRANCH" == "develop" ]] || continue
 
-            ARTIFACTS=$(gh api \
+            ARTIFACT_NAMES=$(gh api --paginate \
               "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" \
-              --jq '[.artifacts[] | select(.expired == false) | select(.name | startswith("release-")) | .name]')
+              --jq '.artifacts[]? | select(.expired == false) | select(.name | startswith("release-")) | .name')
 
             while IFS= read -r ARTIFACT_NAME; do
               [[ -n "$ARTIFACT_NAME" ]] || continue
-
               DESTINATION="$DOWNLOAD_ROOT/$RUN_ID"
+              rm -rf "$DESTINATION"
               mkdir -p "$DESTINATION"
-              gh run download "$RUN_ID" \
-                --repo "$GITHUB_REPOSITORY" \
-                --name "$ARTIFACT_NAME" \
-                --dir "$DESTINATION"
+              if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+                --name "$ARTIFACT_NAME" --dir "$DESTINATION"; then
+                continue
+              fi
 
               RELEASE_FILE="$DESTINATION/release.json"
-              if [[ ! -f "$RELEASE_FILE" ]]; then
-                echo "ERROR: Release metadata missing from artifact $ARTIFACT_NAME (run $RUN_ID)."
-                exit 1
-              fi
+              [[ -f "$RELEASE_FILE" ]] || continue
 
               METADATA_RUN_ID=$(jq -r '.release_run_id // empty' "$RELEASE_FILE")
               SERVICE=$(jq -r '.service // empty' "$RELEASE_FILE")
               VERSION=$(jq -r '.version // empty' "$RELEASE_FILE")
               DIGEST=$(jq -r '.digest // empty' "$RELEASE_FILE")
+              IMAGE_TAG=$(jq -r '.image_tag // empty' "$RELEASE_FILE")
+              COMMIT=$(jq -r '.commit // empty' "$RELEASE_FILE")
+              RELEASE_ID=$(jq -r '.release_id // empty' "$RELEASE_FILE")
+              SOURCE_REPOSITORY=$(jq -r '.source_repository // empty' "$RELEASE_FILE")
+              SOURCE_BRANCH=$(jq -r '.source_branch // empty' "$RELEASE_FILE")
 
               if [[ "$METADATA_RUN_ID" != "$RUN_ID" ||
-                    -z "$SERVICE" || -z "$VERSION" || -z "$DIGEST" ]]; then
-                echo "ERROR: Invalid release metadata in run $RUN_ID."
-                exit 1
+                    "$SOURCE_REPOSITORY" != "$GITHUB_REPOSITORY" ||
+                    "$SOURCE_BRANCH" != "develop" ||
+                    ! "$SERVICE" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ||
+                    ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ||
+                    ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ||
+                    ! "$COMMIT" =~ ^[a-f0-9]{40}$ ||
+                    -z "$IMAGE_TAG" || -z "$RELEASE_ID" ]]; then
+                continue
               fi
 
-              INDEX=$((INDEX + 1))
-              echo "| $INDEX | \`$RUN_ID\` | \`$SERVICE\` | \`$VERSION\` | \`$DIGEST\` |" \
-                >> "$GITHUB_STEP_SUMMARY"
-              echo "$INDEX. Run ID: $RUN_ID | $SERVICE $VERSION | $DIGEST"
-            done < <(jq -r '.[]' <<< "$ARTIFACTS")
-          done < <(jq -r '.workflow_runs[] | select(.conclusion == "success") | .id' <<< "$RUNS")
+              jq -c --arg release_id "$RELEASE_ID" \
+                --arg release_run_id "$RUN_ID" --arg service "$SERVICE" \
+                --arg version "$VERSION" --arg digest "$DIGEST" \
+                --arg image_tag "$IMAGE_TAG" --arg commit "$COMMIT" \
+                '. + [{release_id:$release_id,release_run_id:$release_run_id,service:$service,version:$version,digest:$digest,image_tag:$image_tag,commit:$commit}]' \
+                "$DISCOVERED" > "$DISCOVERED.next"
+              mv "$DISCOVERED.next" "$DISCOVERED"
+            done <<< "$ARTIFACT_NAMES"
+          done < <(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/$RELEASE_WORKFLOW_ID/runs?branch=develop&status=completed&per_page=100" \
+            --jq '.workflow_runs[]? | select(.conclusion == "success") | [.id, .head_branch] | @tsv')
 
-          if [[ "$INDEX" -eq 0 ]]; then
+          MANIFEST=$(jq 'unique_by(.release_id) | sort_by(.service, .release_id)' "$DISCOVERED")
+          COUNT=$(jq 'length' <<< "$MANIFEST")
+
+          if [[ "$COUNT" -eq 0 ]]; then
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "No successful, unexpired release artifacts were found for develop." \
               >> "$GITHUB_STEP_SUMMARY"
             echo "No successful, unexpired release artifacts were found for develop."
           else
+            declare -A LATEST_SEEN=()
+            while IFS=$'\t' read -r SERVICE RELEASE_ID VERSION DIGEST; do
+              MARKER=""
+              if [[ -z "${LATEST_SEEN[$SERVICE]:-}" ]]; then
+                LATEST_SEEN[$SERVICE]=1
+                MARKER="yes"
+              fi
+              echo "| $MARKER | \`$SERVICE\` | \`$VERSION\` | \`$RELEASE_ID\` | \`$DIGEST\` |" \
+                >> "$GITHUB_STEP_SUMMARY"
+            done < <(jq -r 'sort_by(.service, (.release_run_id | tonumber)) | reverse | .[] |
+              [.service,.release_id,.version,.digest] | @tsv' <<< "$MANIFEST")
+
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "To deploy one or more entries, select **deploy** and enter their run IDs, comma-separated." \
-              >> "$GITHUB_STEP_SUMMARY"
+            echo "To deploy, select **deploy** and provide \`selection\` JSON. Use \`{\"all\":true}\` for the latest release of every service, or list explicit \`release_id\` values." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   prepare:
@@ -121,12 +144,12 @@ jobs:
 
     steps:
 
-      - name: Validate Release Run IDs
+      - name: Resolve Service Release Selection
         id: validate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_RUN_IDS: ${{ inputs.release_run_ids }}
+          SELECTION: ${{ inputs.selection }}
         run: |
           set -euo pipefail
 
@@ -134,95 +157,127 @@ jobs:
             "repos/$GITHUB_REPOSITORY/actions/workflows/release-pipeline.yaml" \
             --jq '.id')
 
-          IFS=',' read -r -a REQUESTED_RUN_IDS <<< "$RELEASE_RUN_IDS"
-          if [[ ${#REQUESTED_RUN_IDS[@]} -eq 0 ]]; then
-            echo "ERROR: Provide at least one Release workflow run ID."
+          if [[ -z "$SELECTION" ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<< "$SELECTION"; then
+            echo "ERROR: selection must be valid JSON."
+            exit 1
+          fi
+          if ! jq -e '
+            (has("all") and (.all | type == "boolean")) or
+            (has("releases") and (.releases | type == "array"))
+          ' >/dev/null <<< "$SELECTION"; then
+            echo "ERROR: selection must contain \"all\":true or a \"releases\" array."
             exit 1
           fi
 
-          declare -A SEEN_RUN_IDS=()
-          declare -A SEEN_SERVICES=()
-          SELECTED_RELEASES=()
           DOWNLOAD_ROOT=$(mktemp -d)
           trap 'rm -rf "$DOWNLOAD_ROOT"' EXIT
+          DISCOVERED="$DOWNLOAD_ROOT/discovered.json"
+          echo '[]' > "$DISCOVERED"
 
-          for RUN_ID in "${REQUESTED_RUN_IDS[@]}"; do
-            RUN_ID="${RUN_ID//[[:space:]]/}"
-
-            if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
-              echo "ERROR: Invalid Release run ID: $RUN_ID"
-              exit 1
-            fi
-
-            if [[ -n "${SEEN_RUN_IDS[$RUN_ID]:-}" ]]; then
-              echo "ERROR: Duplicate Release run ID: $RUN_ID"
-              exit 1
-            fi
-            SEEN_RUN_IDS[$RUN_ID]=1
-
+          while IFS=$'\t' read -r RUN_ID HEAD_BRANCH; do
+            [[ -n "$RUN_ID" && "$HEAD_BRANCH" == "develop" ]] || continue
             RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+            [[ "$(jq -r '.workflow_id' <<< "$RUN")" == "$RELEASE_WORKFLOW_ID" ]] || continue
+            [[ "$(jq -r '.status' <<< "$RUN")" == "completed" ]] || continue
+            [[ "$(jq -r '.conclusion' <<< "$RUN")" == "success" ]] || continue
 
-            if [[ "$(jq -r '.workflow_id' <<< "$RUN")" != "$RELEASE_WORKFLOW_ID" ]]; then
-              echo "ERROR: Run $RUN_ID is not a run of release-pipeline.yaml."
-              exit 1
-            fi
-
-            if [[ "$(jq -r '.status' <<< "$RUN")" != "completed" ||
-                  "$(jq -r '.conclusion' <<< "$RUN")" != "success" ]]; then
-              echo "ERROR: Release run $RUN_ID has not completed successfully."
-              exit 1
-            fi
-
-            if [[ "$(jq -r '.head_branch' <<< "$RUN")" != "develop" ]]; then
-              echo "ERROR: Release run $RUN_ID was not created from develop."
-              exit 1
-            fi
-
-            ARTIFACTS=$(gh api \
+            ARTIFACT_NAMES=$(gh api --paginate \
               "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" \
-              --jq '[.artifacts[] | select(.expired == false) | select(.name | startswith("release-")) | .name]')
+              --jq '.artifacts[]? | select(.expired == false) | select(.name | startswith("release-")) | .name')
 
-            if [[ "$(jq 'length' <<< "$ARTIFACTS")" != "1" ]]; then
-              echo "ERROR: Expected exactly one available release artifact for run $RUN_ID."
+            while IFS= read -r ARTIFACT_NAME; do
+              [[ -n "$ARTIFACT_NAME" ]] || continue
+              DESTINATION="$DOWNLOAD_ROOT/$RUN_ID"
+              rm -rf "$DESTINATION"
+              mkdir -p "$DESTINATION"
+              gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+                --name "$ARTIFACT_NAME" --dir "$DESTINATION" || continue
+
+              RELEASE_FILE="$DESTINATION/release.json"
+              [[ -f "$RELEASE_FILE" ]] || continue
+
+              METADATA_RUN_ID=$(jq -r '.release_run_id // empty' "$RELEASE_FILE")
+              SERVICE=$(jq -r '.service // empty' "$RELEASE_FILE")
+              VERSION=$(jq -r '.version // empty' "$RELEASE_FILE")
+              DIGEST=$(jq -r '.digest // empty' "$RELEASE_FILE")
+              IMAGE_TAG=$(jq -r '.image_tag // empty' "$RELEASE_FILE")
+              COMMIT=$(jq -r '.commit // empty' "$RELEASE_FILE")
+              RELEASE_ID=$(jq -r '.release_id // empty' "$RELEASE_FILE")
+              SOURCE_REPOSITORY=$(jq -r '.source_repository // empty' "$RELEASE_FILE")
+              SOURCE_BRANCH=$(jq -r '.source_branch // empty' "$RELEASE_FILE")
+
+              if [[ "$METADATA_RUN_ID" != "$RUN_ID" ||
+                    "$SOURCE_REPOSITORY" != "$GITHUB_REPOSITORY" ||
+                    "$SOURCE_BRANCH" != "develop" ||
+                    ! "$SERVICE" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ||
+                    ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ||
+                    ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ||
+                    ! "$COMMIT" =~ ^[a-f0-9]{40}$ ||
+                    -z "$IMAGE_TAG" || -z "$RELEASE_ID" ]]; then
+                continue
+              fi
+
+              jq -c --arg release_id "$RELEASE_ID" --arg release_run_id "$RUN_ID" \
+                --arg service "$SERVICE" --arg version "$VERSION" --arg digest "$DIGEST" \
+                --arg image_tag "$IMAGE_TAG" --arg commit "$COMMIT" \
+                '. + [{release_id:$release_id,release_run_id:$release_run_id,service:$service,version:$version,digest:$digest,image_tag:$image_tag,commit:$commit}]' \
+                "$DISCOVERED" > "$DISCOVERED.next"
+              mv "$DISCOVERED.next" "$DISCOVERED"
+            done <<< "$ARTIFACT_NAMES"
+          done < <(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/$RELEASE_WORKFLOW_ID/runs?branch=develop&status=completed&per_page=100" \
+            --jq '.workflow_runs[]? | [.id, .head_branch] | @tsv')
+
+          MANIFEST=$(jq 'unique_by(.release_id) | sort_by(.service, (.release_run_id | tonumber))' "$DISCOVERED")
+
+          if jq -e '.all == true' >/dev/null <<< "$SELECTION"; then
+            if jq -e 'has("releases")' >/dev/null <<< "$SELECTION"; then
+              echo "ERROR: Do not combine \"all\":true with an explicit releases array."
+              exit 1
+            fi
+            SELECTED=$(jq '[sort_by(.service, (.release_run_id | tonumber)) | reverse |
+              group_by(.service)[] | .[0]]' <<< "$MANIFEST")
+          else
+            if ! jq -e '.releases | length > 0' >/dev/null <<< "$SELECTION"; then
+              echo "ERROR: Select at least one release."
+              exit 1
+            fi
+            if ! jq -e '.releases | all(. as $item | ($item | type == "object") and
+              (has("release_id") and (.release_id | type == "string")))' >/dev/null <<< "$SELECTION"; then
+              echo "ERROR: Every explicit selection requires a release_id string."
+              exit 1
+            fi
+            SELECTED=$(jq -n --argjson manifest "$MANIFEST" --argjson selection "$SELECTION" '
+              [$selection.releases[].release_id] as $ids |
+              if ($ids | unique | length) != ($ids | length) then
+                error("Duplicate release_id selection")
+              else
+                [$manifest[] | select(.release_id as $id | $ids | index($id))]
+              end')
+            if [[ $? -ne 0 ]]; then
+              echo "ERROR: Duplicate or invalid explicit release selection."
               exit 1
             fi
 
-            ARTIFACT_NAME=$(jq -r '.[0]' <<< "$ARTIFACTS")
-            DESTINATION="$DOWNLOAD_ROOT/$RUN_ID"
-            mkdir -p "$DESTINATION"
-            gh run download "$RUN_ID" \
-              --repo "$GITHUB_REPOSITORY" \
-              --name "$ARTIFACT_NAME" \
-              --dir "$DESTINATION"
+            declare -A SEEN_SERVICES=()
+            while IFS= read -r SERVICE; do
+              if [[ -n "${SEEN_SERVICES[$SERVICE]:-}" ]]; then
+                echo "ERROR: Multiple releases target service $SERVICE."
+                echo "Select only one release per service."
+                exit 1
+              fi
+              SEEN_SERVICES[$SERVICE]=1
+            done < <(jq -r '.[].service' <<< "$SELECTED")
+          fi
 
-            RELEASE_FILE="$DESTINATION/release.json"
-            if [[ ! -f "$RELEASE_FILE" ||
-                  "$(jq -r '.release_run_id // empty' "$RELEASE_FILE")" != "$RUN_ID" ]]; then
-              echo "ERROR: Release metadata is missing or does not match run $RUN_ID."
-              exit 1
-            fi
+          if [[ "$(jq 'length' <<< "$SELECTED")" -eq 0 ]]; then
+            echo "ERROR: No explicit selection matched a valid available release."
+            exit 1
+          fi
 
-            SERVICE=$(jq -r '.service // empty' "$RELEASE_FILE")
-            if [[ ! "$SERVICE" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
-              echo "ERROR: Release run $RUN_ID has an invalid service in its metadata."
-              exit 1
-            fi
-
-            if [[ -n "${SEEN_SERVICES[$SERVICE]:-}" ]]; then
-              echo "ERROR: Multiple selected releases target service $SERVICE."
-              echo "Select only one release per service in a single deployment."
-              exit 1
-            fi
-            SEEN_SERVICES[$SERVICE]=1
-
-            SELECTED_RELEASES+=("$(jq -cn \
-              --arg release_run_id "$RUN_ID" \
-              --arg service "$SERVICE" \
-              '{release_run_id: $release_run_id, service: $service}')")
-          done
-
-          echo "releases=$(printf '%s\n' "${SELECTED_RELEASES[@]}" | jq -sc '.')" \
-            >> "$GITHUB_OUTPUT"
+          echo "Resolved releases:"
+          jq -r '.[] | "\(.service) \(.version) \(.release_id) \(.digest)"' <<< "$SELECTED"
+          echo "releases=$(jq -c '.' <<< "$SELECTED")" >> "$GITHUB_OUTPUT"
 
   deploy:
 
@@ -333,6 +388,15 @@ jobs:
             echo "ERROR: Release metadata belongs to a different repository."
             echo "Metadata: $SOURCE_REPOSITORY"
             echo "Current:  $GITHUB_REPOSITORY"
+            exit 1
+          fi
+
+          if [[ "$SERVICE" != "${{ matrix.release.service }}" ||
+                "$VERSION" != "${{ matrix.release.version }}" ||
+                "$DIGEST" != "${{ matrix.release.digest }}" ||
+                "$IMAGE_TAG" != "${{ matrix.release.image_tag }}" ||
+                "$RELEASE_ID" != "${{ matrix.release.release_id }}" ]]; then
+            echo "ERROR: Downloaded metadata does not match the resolved selection."
             exit 1
           fi
 

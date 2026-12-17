@@ -2,16 +2,26 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const telemetryProxy = {
+  '/otel': {
+    target: 'http://localhost:4318',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/otel/, ''),
+  },
+};
+
 export default defineConfig(() => ({
   root: import.meta.dirname,
   cacheDir: '../../node_modules/.vite/services/web',
-  server:{
+  server: {
     port: 4200,
     host: 'localhost',
+    proxy: telemetryProxy,
   },
-  preview:{
+  preview: {
     port: 4200,
     host: 'localhost',
+    proxy: telemetryProxy,
   },
   plugins: [react()],
   // Uncomment this if you are using workers.

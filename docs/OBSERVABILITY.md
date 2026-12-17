@@ -59,7 +59,15 @@ PROMETHEUS_METRICS_PORT=9464
 | ledger-service | ledger DB writes and wallet sync calls | ledger postings, reconciliation failures | posting and sync events |
 | dlq-processor | Kafka retry spans | retry rates, DLQ processing counts | DLQ backlog recovery |
 | nibss-mock | mock bank request spans | validation requests, latency | mock provider calls |
-| web | browser traces, fetch spans | page load timing, API latency | browser errors and API failures |
+| web | browser traces, Fetch/XMLHttpRequest spans | page load timing, API latency | browser errors and API failures |
+
+The browser exports OTLP/HTTP traces to `/otel/v1/traces`. Nginx proxies this
+same-origin route to the collector on port 4318 in production; the Vite
+development and preview servers provide the equivalent local proxy. The
+optional `VITE_OTEL_EXPORTER_OTLP_ENDPOINT` build-time setting is public browser
+configuration and must never contain credentials. Browser instrumentation
+does not capture authorization, cookie, or other application-supplied
+request/response header values.
 
 ## Log schema
 
