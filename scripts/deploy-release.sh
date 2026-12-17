@@ -2,6 +2,11 @@
 
 set -euo pipefail
 
+# GITHUB_TOKEN in hosted or Codespaces environments can override gh's interactive
+# account. This script intentionally uses the locally authenticated gh account,
+# not an unrelated integration token.
+unset GITHUB_TOKEN
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -77,10 +82,12 @@ fi
 
 case "$ACTION" in
   list)
-    SELECTION_JSON=""
+    SELECTION_MODE=""
+    RELEASE_IDS=""
     ;;
   all)
-    SELECTION_JSON='{"all":true}'
+    SELECTION_MODE="all"
+    RELEASE_IDS=""
     ;;
   release)
     shift 2 || true
@@ -107,9 +114,8 @@ case "$ACTION" in
       exit 1
     fi
 
-    SELECTION_JSON=$(printf '%s\n' "${normalized_ids[@]}" |
-      jq -R . |
-      jq -s '{releases: map({release_id: .})}')
+    SELECTION_MODE="specific"
+    RELEASE_IDS=$(IFS=,; echo "${normalized_ids[*]}")
     ;;
   *)
     echo "ERROR: Action must be list, all, or release." >&2
@@ -120,14 +126,30 @@ esac
 
 gh auth status >/dev/null
 
+if ! REPOSITORY=$(gh repo view --json nameWithOwner --jq '.nameWithOwner'); then
+  echo "ERROR: Could not identify the current GitHub repository." >&2
+  exit 1
+fi
+
 if [[ "$ACTION" == "list" ]]; then
   echo "Listing available releases for $ENVIRONMENT..."
-  gh workflow run "$WORKFLOW" --ref develop -f action=list
+  if ! gh workflow run "$WORKFLOW" --repo "$REPOSITORY" --ref develop -f action=list; then
+    echo "ERROR: GitHub rejected the workflow dispatch." >&2
+    echo "The account must be able to dispatch workflows for $REPOSITORY." >&2
+    echo "Run 'gh auth refresh -h github.com -s repo,workflow,read:org' and verify organization SSO authorization." >&2
+    exit 1
+  fi
 else
   echo "Dispatching $ENVIRONMENT deployment..."
-  gh workflow run "$WORKFLOW" --ref develop \
+  if ! gh workflow run "$WORKFLOW" --repo "$REPOSITORY" --ref develop \
     -f action=deploy \
-    -f "selection=$SELECTION_JSON"
+    -f selection_mode="$SELECTION_MODE" \
+    -f "release_ids=$RELEASE_IDS"; then
+    echo "ERROR: GitHub rejected the workflow dispatch." >&2
+    echo "The account must be able to dispatch workflows for $REPOSITORY." >&2
+    echo "Run 'gh auth refresh -h github.com -s repo,workflow,read:org' and verify organization SSO authorization." >&2
+    exit 1
+  fi
 fi
 
 echo "The workflow run will appear at:"

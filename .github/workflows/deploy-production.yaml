@@ -10,8 +10,15 @@ on:
         options:
           - list
           - deploy
-      selection:
-        description: 'Deployment selection JSON, for example {"releases":[{"release_id":"payment-service-v1.2.0-abcdef0"}]} or {"all":true}'
+      selection_mode:
+        description: Choose which releases to deploy
+        required: false
+        type: choice
+        options:
+          - all
+          - specific
+      release_ids:
+        description: Release IDs to deploy, separated by commas (specific mode only)
         required: false
         type: string
 
@@ -73,7 +80,7 @@ jobs:
             echo "| $MARKER | \`$SERVICE\` | \`$VERSION\` | \`$RELEASE_ID\` | \`$DIGEST\` |" >> "$GITHUB_STEP_SUMMARY"
           done < <(jq -r 'sort_by(.service, (.release_run_id | tonumber)) | reverse |
             .[] | [.service,.release_id,.version,.digest] | @tsv' <<< "$RELEASES")
-          echo "Use {\"all\":true} or {\"releases\":[{\"release_id\":\"...\"}]}." >> "$GITHUB_STEP_SUMMARY"
+          echo "Choose **all** or **specific** in the deployment form. For specific mode, enter release IDs separated by commas." >> "$GITHUB_STEP_SUMMARY"
 
   prepare:
     name: Resolve Production Release Selection
@@ -87,10 +94,23 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          SELECTION: ${{ inputs.selection }}
+          SELECTION_MODE: ${{ inputs.selection_mode }}
+          RELEASE_IDS: ${{ inputs.release_ids }}
         run: |
           set -euo pipefail
-          jq -e 'type == "object"' >/dev/null <<< "$SELECTION" || { echo "ERROR: selection must be valid JSON."; exit 1; }
+          if [[ "$SELECTION_MODE" == "all" ]]; then
+            SELECTION='{"all":true}'
+          elif [[ "$SELECTION_MODE" == "specific" ]]; then
+            if [[ -z "${RELEASE_IDS//[[:space:],]/}" ]]; then
+              echo "ERROR: Enter at least one release ID for specific mode."; exit 1
+            fi
+            SELECTION=$(printf '%s' "$RELEASE_IDS" | jq -Rn '
+              [inputs | split("\n")[] | gsub("[[:space:]]"; "") |
+                split(",")[] | select(length > 0)]
+              | {releases: map({release_id: .})}')
+          else
+            echo "ERROR: Choose all or specific for selection_mode."; exit 1
+          fi
           WORKFLOW_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-pipeline.yaml" --jq '.id')
           TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
           echo '[]' > "$TMP/releases.json"

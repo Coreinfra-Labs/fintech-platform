@@ -10,8 +10,15 @@ on:
         options:
           - list
           - deploy
-      selection:
-        description: 'Deployment selection JSON, for example {"releases":[{"service":"payment-service","release_id":"payment-service-v1.2.0-abcdef0"}]} or {"all":true}'
+      selection_mode:
+        description: Choose which releases to deploy
+        required: false
+        type: choice
+        options:
+          - all
+          - specific
+      release_ids:
+        description: Release IDs to deploy, separated by commas (specific mode only)
         required: false
         type: string
 
@@ -130,7 +137,7 @@ jobs:
               [.service,.release_id,.version,.digest] | @tsv' <<< "$MANIFEST")
 
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "To deploy, select **deploy** and provide \`selection\` JSON. Use \`{\"all\":true}\` for the latest release of every service, or list explicit \`release_id\` values." >> "$GITHUB_STEP_SUMMARY"
+            echo "To deploy, select **deploy**, choose **all** or **specific**, and enter release IDs separated by commas when using specific mode." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   prepare:
@@ -149,9 +156,26 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          SELECTION: ${{ inputs.selection }}
+          SELECTION_MODE: ${{ inputs.selection_mode }}
+          RELEASE_IDS: ${{ inputs.release_ids }}
         run: |
           set -euo pipefail
+
+          if [[ "$SELECTION_MODE" == "all" ]]; then
+            SELECTION='{"all":true}'
+          elif [[ "$SELECTION_MODE" == "specific" ]]; then
+            if [[ -z "${RELEASE_IDS//[[:space:],]/}" ]]; then
+              echo "ERROR: Enter at least one release ID for specific mode."
+              exit 1
+            fi
+            SELECTION=$(printf '%s' "$RELEASE_IDS" | jq -Rn '
+              [inputs | split("\n")[] | gsub("[[:space:]]"; "") |
+                split(",")[] | select(length > 0)]
+              | {releases: map({release_id: .})}')
+          else
+            echo "ERROR: Choose all or specific for selection_mode."
+            exit 1
+          fi
 
           RELEASE_WORKFLOW_ID=$(gh api \
             "repos/$GITHUB_REPOSITORY/actions/workflows/release-pipeline.yaml" \
