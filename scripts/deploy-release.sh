@@ -10,7 +10,7 @@ unset GITHUB_TOKEN
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/deploy-release.sh <environment> <action> [release-id ...]
+  scripts/deploy-release.sh <environment> <action> [service@version ...]
 
 Environments:
   dev
@@ -25,8 +25,8 @@ Actions:
 Examples:
   scripts/deploy-release.sh dev list
   scripts/deploy-release.sh staging all
-  scripts/deploy-release.sh production release payment-service-v1.2.0-abcdef0
-  scripts/deploy-release.sh production release payment-service-v1.2.0-abcdef0 user-service-v1.2.0-abcdef0
+  scripts/deploy-release.sh production release payment-service@v1.2.0
+  scripts/deploy-release.sh production release payment-service@v1.2.0 user-service@v1.2.0
 EOF
 }
 
@@ -70,7 +70,7 @@ if [[ -z "$ACTION" ]]; then
   echo "Choose an action:"
   echo "  1) list available releases"
   echo "  2) deploy the latest release of every service"
-  echo "  3) deploy specific release IDs"
+  echo "  3) deploy specific service releases"
   read -r -p "Action [1-3]: " action_choice
   case "$action_choice" in
     1) ACTION="list" ;;
@@ -83,39 +83,43 @@ fi
 case "$ACTION" in
   list)
     SELECTION_MODE=""
-    RELEASE_IDS=""
+    RELEASE_TAGS=""
     ;;
   all)
     SELECTION_MODE="all"
-    RELEASE_IDS=""
+    RELEASE_TAGS=""
     ;;
   release)
     shift 2 || true
-    RELEASE_IDS=("$@")
+    RELEASE_TAGS_INPUT=("$@")
 
-    if [[ ${#RELEASE_IDS[@]} -eq 0 ]]; then
-      read -r -p "Release ID(s), separated by commas: " release_ids_input
-      IFS=',' read -r -a RELEASE_IDS <<< "$release_ids_input"
+    if [[ ${#RELEASE_TAGS_INPUT[@]} -eq 0 ]]; then
+      read -r -p "Service releases separated by commas (service@version): " release_tags_input
+      IFS=',' read -r -a RELEASE_TAGS_INPUT <<< "$release_tags_input"
     fi
 
-    if [[ ${#RELEASE_IDS[@]} -eq 0 ]]; then
-      echo "ERROR: At least one release ID is required." >&2
+    if [[ ${#RELEASE_TAGS_INPUT[@]} -eq 0 ]]; then
+      echo "ERROR: At least one service@version is required." >&2
       exit 1
     fi
 
     normalized_ids=()
-    for release_id in "${RELEASE_IDS[@]}"; do
-      release_id="${release_id//[[:space:]]/}"
-      [[ -n "$release_id" ]] && normalized_ids+=("$release_id")
+    for release_tag in "${RELEASE_TAGS_INPUT[@]}"; do
+      release_tag="${release_tag//[[:space:]]/}"
+      if [[ ! "$release_tag" =~ ^[a-z0-9]+(-[a-z0-9]+)*@v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "ERROR: Invalid release tag '$release_tag'; use service@version." >&2
+        exit 1
+      fi
+      normalized_ids+=("$release_tag")
     done
 
     if [[ ${#normalized_ids[@]} -eq 0 ]]; then
-      echo "ERROR: At least one release ID is required." >&2
+      echo "ERROR: At least one service@version is required." >&2
       exit 1
     fi
 
     SELECTION_MODE="specific"
-    RELEASE_IDS=$(IFS=,; echo "${normalized_ids[*]}")
+    RELEASE_TAGS=$(IFS=,; echo "${normalized_ids[*]}")
     ;;
   *)
     echo "ERROR: Action must be list, all, or release." >&2
@@ -144,7 +148,7 @@ else
   if ! gh workflow run "$WORKFLOW" --repo "$REPOSITORY" --ref develop \
     -f action=deploy \
     -f selection_mode="$SELECTION_MODE" \
-    -f "release_ids=$RELEASE_IDS"; then
+    -f "release_tags=$RELEASE_TAGS"; then
     echo "ERROR: GitHub rejected the workflow dispatch." >&2
     echo "The account must be able to dispatch workflows for $REPOSITORY." >&2
     echo "Run 'gh auth refresh -h github.com -s repo,workflow,read:org' and verify organization SSO authorization." >&2

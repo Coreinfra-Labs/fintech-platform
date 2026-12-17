@@ -17,8 +17,8 @@ on:
         options:
           - all
           - specific
-      release_ids:
-        description: Release IDs to deploy, separated by commas (specific mode only)
+      release_tags:
+        description: Service releases to deploy, separated by commas (specific mode uses service@version)
         required: false
         type: string
 
@@ -83,16 +83,16 @@ jobs:
           RELEASES=$(jq 'unique_by(.release_id)' "$TMP/releases.json")
           echo "## Available successful releases" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Latest | Service | Version | Release ID | Digest |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Latest | Service | Version | Release Tag | Digest |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           declare -A LATEST_SEEN=()
-          while IFS=$'\t' read -r SERVICE RELEASE_ID VERSION DIGEST; do
+          while IFS=$'\t' read -r SERVICE RELEASE_TAG VERSION DIGEST; do
             MARKER=""
             if [[ -z "${LATEST_SEEN[$SERVICE]:-}" ]]; then MARKER="yes"; LATEST_SEEN[$SERVICE]=1; fi
-            echo "| $MARKER | \`$SERVICE\` | \`$VERSION\` | \`$RELEASE_ID\` | \`$DIGEST\` |" >> "$GITHUB_STEP_SUMMARY"
+            echo "| $MARKER | \`$SERVICE\` | \`$VERSION\` | \`$RELEASE_TAG\` | \`$DIGEST\` |" >> "$GITHUB_STEP_SUMMARY"
           done < <(jq -r 'sort_by(.service, (.release_run_id | tonumber)) | reverse |
-            .[] | [.service,.release_id,.version,.digest] | @tsv' <<< "$RELEASES")
-          echo "Choose **all** or **specific** in the deployment form. For specific mode, enter release IDs separated by commas." >> "$GITHUB_STEP_SUMMARY"
+            .[] | [.service, "\(.service)@\(.version)",.version,.digest] | @tsv' <<< "$RELEASES")
+          echo "Choose **all** or **specific** in the deployment form. For specific mode, enter values such as \`payment-service@v1.2.0\` separated by commas." >> "$GITHUB_STEP_SUMMARY"
 
   prepare:
     name: Resolve Staging Release Selection
@@ -107,19 +107,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SELECTION_MODE: ${{ inputs.selection_mode }}
-          RELEASE_IDS: ${{ inputs.release_ids }}
+          RELEASE_TAGS: ${{ inputs.release_tags }}
         run: |
           set -euo pipefail
           if [[ "$SELECTION_MODE" == "all" ]]; then
             SELECTION='{"all":true}'
           elif [[ "$SELECTION_MODE" == "specific" ]]; then
-            if [[ -z "${RELEASE_IDS//[[:space:],]/}" ]]; then
-              echo "ERROR: Enter at least one release ID for specific mode."; exit 1
+            if [[ -z "${RELEASE_TAGS//[[:space:],]/}" ]]; then
+              echo "ERROR: Enter at least one service@version for specific mode."; exit 1
             fi
-            SELECTION=$(printf '%s' "$RELEASE_IDS" | jq -Rn '
+            SELECTION=$(printf '%s' "$RELEASE_TAGS" | jq -Rn '
               [inputs | split("\n")[] | gsub("[[:space:]]"; "") |
-                split(",")[] | select(length > 0)]
-              | {releases: map({release_id: .})}')
+                split(",")[] | select(length > 0)
+                | capture("^(?<service>[a-z0-9]+(?:-[a-z0-9]+)*)@(?<version>v[0-9]+\\.[0-9]+\\.[0-9]+)$")]
+              | {releases: .}')
           else
             echo "ERROR: Choose all or specific for selection_mode."; exit 1
           fi
@@ -156,14 +157,21 @@ jobs:
             SELECTED=$(jq '[sort_by(.service, (.release_run_id | tonumber)) | reverse | group_by(.service)[] | .[0]]' <<< "$MANIFEST")
           else
             if ! jq -e '(.releases | type == "array") and (.releases | length > 0) and
-              (.releases | all(.release_id? | type == "string"))' >/dev/null <<< "$SELECTION"; then
-              echo "ERROR: Provide a non-empty releases array of release_id values."; exit 1
+              (.releases | all(.service? | type == "string")) and
+              (.releases | all(.version? | type == "string"))' >/dev/null <<< "$SELECTION"; then
+              echo "ERROR: Provide non-empty service and version values."; exit 1
             fi
-            IDS=$(jq -c '.releases | map(.release_id) | unique' <<< "$SELECTION")
-            if [[ $(jq 'length' <<< "$IDS") -ne $(jq '.releases | length' <<< "$SELECTION") ]]; then
-              echo "ERROR: Duplicate release_id selection."; exit 1
+            TAGS=$(jq -c '.releases | map("\(.service)@\(.version)")' <<< "$SELECTION")
+            if [[ $(jq 'length' <<< "$TAGS") -ne $(jq 'unique | length' <<< "$TAGS") ]]; then
+              echo "ERROR: Duplicate service@version selection."; exit 1
             fi
-            SELECTED=$(jq --argjson ids "$IDS" '[.[] | select(.release_id as $id | $ids | index($id))]' <<< "$MANIFEST")
+            SELECTED=$(jq --argjson selectors "$SELECTION" '
+              [$selectors.releases[] as $selector |
+                .[] | select(.service == $selector.service and .version == $selector.version)]
+              | sort_by(.service, (.release_run_id | tonumber))
+              | reverse
+              | group_by(.service)
+              | map(.[0])' <<< "$MANIFEST")
           fi
           [[ "$(jq 'length' <<< "$SELECTED")" -gt 0 ]] || { echo "ERROR: No valid release matched."; exit 1; }
           if [[ "$(jq 'length' <<< "$SELECTED")" -ne "$(jq '[.[].service] | unique | length' <<< "$SELECTED")" ]]; then
