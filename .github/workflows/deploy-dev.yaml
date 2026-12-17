@@ -17,8 +17,8 @@ on:
         options:
           - all
           - specific
-      release_ids:
-        description: Release IDs to deploy, separated by commas (specific mode only)
+      release_tags:
+        description: Service releases to deploy, separated by commas (specific mode uses service@version)
         required: false
         type: string
 
@@ -53,7 +53,7 @@ jobs:
 
           echo "## Available successful releases from develop" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Latest | Service | Version | Release ID | Image digest |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Latest | Service | Version | Release Tag | Image digest |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
 
           DOWNLOAD_ROOT=$(mktemp -d)
@@ -125,19 +125,19 @@ jobs:
             echo "No successful, unexpired release artifacts were found for develop."
           else
             declare -A LATEST_SEEN=()
-            while IFS=$'\t' read -r SERVICE RELEASE_ID VERSION DIGEST; do
+            while IFS=$'\t' read -r SERVICE RELEASE_TAG VERSION DIGEST; do
               MARKER=""
               if [[ -z "${LATEST_SEEN[$SERVICE]:-}" ]]; then
                 LATEST_SEEN[$SERVICE]=1
                 MARKER="yes"
               fi
-              echo "| $MARKER | \`$SERVICE\` | \`$VERSION\` | \`$RELEASE_ID\` | \`$DIGEST\` |" \
+              echo "| $MARKER | \`$SERVICE\` | \`$VERSION\` | \`$RELEASE_TAG\` | \`$DIGEST\` |" \
                 >> "$GITHUB_STEP_SUMMARY"
             done < <(jq -r 'sort_by(.service, (.release_run_id | tonumber)) | reverse | .[] |
-              [.service,.release_id,.version,.digest] | @tsv' <<< "$MANIFEST")
+              [.service, "\(.service)@\(.version)",.version,.digest] | @tsv' <<< "$MANIFEST")
 
             echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "To deploy, select **deploy**, choose **all** or **specific**, and enter release IDs separated by commas when using specific mode." >> "$GITHUB_STEP_SUMMARY"
+            echo "To deploy, select **deploy**, choose **all** or **specific**, and enter values such as \`payment-service@v1.2.0\` separated by commas." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   prepare:
@@ -157,21 +157,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SELECTION_MODE: ${{ inputs.selection_mode }}
-          RELEASE_IDS: ${{ inputs.release_ids }}
+          RELEASE_TAGS: ${{ inputs.release_tags }}
         run: |
           set -euo pipefail
 
           if [[ "$SELECTION_MODE" == "all" ]]; then
             SELECTION='{"all":true}'
           elif [[ "$SELECTION_MODE" == "specific" ]]; then
-            if [[ -z "${RELEASE_IDS//[[:space:],]/}" ]]; then
-              echo "ERROR: Enter at least one release ID for specific mode."
+            if [[ -z "${RELEASE_TAGS//[[:space:],]/}" ]]; then
+              echo "ERROR: Enter at least one service@version for specific mode."
               exit 1
             fi
-            SELECTION=$(printf '%s' "$RELEASE_IDS" | jq -Rn '
+            SELECTION=$(printf '%s' "$RELEASE_TAGS" | jq -Rn '
               [inputs | split("\n")[] | gsub("[[:space:]]"; "") |
-                split(",")[] | select(length > 0)]
-              | {releases: map({release_id: .})}')
+                split(",")[] | select(length > 0)
+                | capture("^(?<service>[a-z0-9]+(?:-[a-z0-9]+)*)@(?<version>v[0-9]+\\.[0-9]+\\.[0-9]+)$")]
+              | {releases: .}')
+            if [[ $(jq '.releases | length' <<< "$SELECTION") -eq 0 ]] ||
+               ! jq -e '.releases | all(.service != null and .version != null)' >/dev/null <<< "$SELECTION"; then
+              echo "ERROR: Use service@version entries, for example payment-service@v1.2.0."
+              exit 1
+            fi
           else
             echo "ERROR: Choose all or specific for selection_mode."
             exit 1
@@ -267,16 +273,24 @@ jobs:
               exit 1
             fi
             if ! jq -e '.releases | all(. as $item | ($item | type == "object") and
-              (has("release_id") and (.release_id | type == "string")))' >/dev/null <<< "$SELECTION"; then
-              echo "ERROR: Every explicit selection requires a release_id string."
+              (has("service") and (.service | type == "string")) and
+              (has("version") and (.version | type == "string")))' >/dev/null <<< "$SELECTION"; then
+              echo "ERROR: Every explicit selection requires service and version."
               exit 1
             fi
             SELECTED=$(jq -n --argjson manifest "$MANIFEST" --argjson selection "$SELECTION" '
-              [$selection.releases[].release_id] as $ids |
-              if ($ids | unique | length) != ($ids | length) then
-                error("Duplicate release_id selection")
+              [$selection.releases[] | "\(.service)@\(.version)"] as $tags |
+              if ($tags | unique | length) != ($tags | length) then
+                error("Duplicate service@version selection")
               else
-                [$manifest[] | select(.release_id as $id | $ids | index($id))]
+                [$manifest[] as $release |
+                  $selection.releases[]
+                  | select(.service == $release.service and .version == $release.version)
+                  | $release]
+                | sort_by(.service, (.release_run_id | tonumber))
+                | reverse
+                | group_by(.service)
+                | map(.[0])
               end')
             if [[ $? -ne 0 ]]; then
               echo "ERROR: Duplicate or invalid explicit release selection."

@@ -92,11 +92,10 @@ Deploy the latest release of every service:
 ./scripts/deploy-release.sh production all
 ```
 
-Deploy one or more named release IDs:
+Deploy one or more named human-readable release tags:
 
 ```bash
-./scripts/deploy-release.sh production release \
-  payment-service-v1.2.0-abcdef0
+./scripts/deploy-release.sh production release payment-service@v1.2.0
 ```
 
 Running the script with no arguments opens a short terminal menu. Running it
