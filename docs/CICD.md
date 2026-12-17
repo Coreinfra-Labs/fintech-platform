@@ -74,6 +74,19 @@ uses the NIBSS mock Dockerfile path.
 - The checked-in deployment workflows do not currently send Slack deployment
   success/failure notifications.
 
+For a readable terminal alternative to the GitHub Actions JSON field, use
+[`scripts/deploy-release.sh`](../scripts/deploy-release.sh). Examples:
+
+```bash
+./scripts/deploy-release.sh dev list
+./scripts/deploy-release.sh staging all
+./scripts/deploy-release.sh production release payment-service-v1.2.0-abcdef0
+```
+
+The script is only a dispatch helper. It translates `list`, `all`, and named
+release choices into the existing workflow inputs and leaves workflow validation,
+promotion, and logs unchanged.
+
 Replace and validate these placeholders, configure repository environments and
 secrets, and test the deployment workflows before treating them as operational.
 There is no checked-in Helm chart or `ci.yml`/`deploy.yml` workflow matching the
