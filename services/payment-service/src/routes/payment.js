@@ -3,10 +3,12 @@ const { v4: uuidv4 } = require('uuid');
 const Joi = require('joi');
 const axios = require('axios');
 const { Payment } = require('../models');
-const { createLogger, kafkaTopics } = require('fintech-shared-libs');
+const { createLogger, kafkaTopics, createCounter } = require('fintech-shared-libs');
 
 const router = express.Router();
 const logger = createLogger('Payment-Routes');
+const paymentAttempts = createCounter('payment_attempts', 'Payment attempt outcomes');
+const paymentFailures = createCounter('payment_failures', 'Payment failure outcomes');
 
 let kafkaService = null;
 
@@ -27,6 +29,7 @@ router.post('/bank-transfer', async (req, res) => {
   try {
     const { error, value } = bankTransferSchema.validate(req.body);
     if (error) {
+      paymentAttempts.add(1, { outcome: 'validation_error' });
       return res.status(400).json({ error: error.details[0].message });
     }
 
@@ -35,6 +38,7 @@ router.post('/bank-transfer', async (req, res) => {
       where: { idempotencyKey: value.idempotencyKey },
     });
     if (existing) {
+      paymentAttempts.add(1, { outcome: 'idempotent_success' });
       return res.status(200).json({
         message: 'Payment already processed',
         payment: existing,
@@ -73,6 +77,7 @@ router.post('/bank-transfer', async (req, res) => {
     }
 
     logger.info(`Payment created: ${payment.id}`);
+    paymentAttempts.add(1, { outcome: 'initiated' });
 
     res.status(201).json({
       message: 'Bank transfer initiated',
@@ -84,6 +89,8 @@ router.post('/bank-transfer', async (req, res) => {
       },
     });
   } catch (error) {
+    paymentAttempts.add(1, { outcome: 'failure' });
+    paymentFailures.add(1, { outcome: 'creation_error' });
     logger.error('Payment creation error:', error);
     res.status(500).json({ error: 'Failed to create payment' });
   }

@@ -2,10 +2,12 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const Joi = require('joi');
 const { Transaction } = require('../models');
-const { createLogger, kafkaTopics, validateMessage } = require('fintech-shared-libs');
+const { createLogger, kafkaTopics, validateMessage, createCounter } = require('fintech-shared-libs');
 
 const router = express.Router();
 const logger = createLogger('Transaction-Routes');
+const transactionAttempts = createCounter('transaction_attempts', 'Transaction attempt outcomes');
+const transactionFailures = createCounter('transaction_failures', 'Transaction failure outcomes');
 
 let kafkaService = null;
 
@@ -30,6 +32,7 @@ router.post('/create', async (req, res) => {
   try {
     const { error, value } = transactionSchema.validate(req.body);
     if (error) {
+      transactionAttempts.add(1, { outcome: 'validation_error' });
       return res.status(400).json({ error: error.details[0].message });
     }
 
@@ -37,6 +40,7 @@ router.post('/create', async (req, res) => {
       where: { idempotencyKey: value.idempotencyKey },
     });
     if (existing) {
+      transactionAttempts.add(1, { outcome: 'idempotent_success' });
       return res.status(200).json({
         message: 'Transaction already processed',
         transaction: existing,
@@ -98,6 +102,7 @@ router.post('/create', async (req, res) => {
     }
 
     logger.info(`Transaction created: ${transaction.id}`);
+    transactionAttempts.add(1, { outcome: 'initiated' });
 
     res.status(201).json({
       message: 'Transaction initiated',
@@ -109,6 +114,8 @@ router.post('/create', async (req, res) => {
       },
     });
   } catch (error) {
+    transactionAttempts.add(1, { outcome: 'failure' });
+    transactionFailures.add(1, { outcome: 'creation_error' });
     logger.error('Transaction creation error:', error);
     res.status(500).json({ error: 'Failed to create transaction' });
   }

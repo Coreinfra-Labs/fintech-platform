@@ -162,7 +162,7 @@ flowchart LR
     Ledger[ledger-service] -->|DB + wallet sync| OTEL
     DLQ[dlq-processor] -->|DLQ retries| OTEL
     NIBSS[nibss-mock] -->|bank mock API| OTEL
-    OTEL -->|traces| Tempo[Tempo]
+    OTEL -->|traces| Jaeger[Jaeger]
     OTEL -->|metrics| Prom[Prometheus]
     OTEL -->|logs| ES[Elasticsearch]
     Fluent[Fluent Bit] --> ES
@@ -264,7 +264,8 @@ Every structured log should contain:
 - error.type
 - error.message
 
-This allows engineers to jump from a trace in Tempo to the matching logs in Kibana and back again.
+This allows engineers to jump from a trace in Jaeger to matching application
+logs in Elasticsearch/Kibana by correlating trace and span IDs.
 
 ## API Endpoints
 

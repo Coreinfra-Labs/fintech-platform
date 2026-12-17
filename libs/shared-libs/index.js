@@ -1,6 +1,6 @@
 // Utilities
 const { createLogger, getTraceFields } = require('./utils/logger');
-const { initTelemetry, getServiceName, getResourceAttributes, api } = require('./utils/telemetry');
+const { initTelemetry, getServiceName, getResourceAttributes, api, createCounter, createHistogram } = require('./utils/telemetry');
 
 // Middleware
 const { errorHandler } = require('./middleware/errorHandler');
@@ -28,6 +28,8 @@ module.exports = {
   getServiceName,
   getResourceAttributes,
   api,
+  createCounter,
+  createHistogram,
   
   // Middleware
   errorHandler,
