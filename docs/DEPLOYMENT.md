@@ -56,6 +56,26 @@ First, run GitHub CLI authentication:
 gh auth login
 ```
 
+If GitHub CLI reports multiple accounts, select the account that can dispatch
+the repository workflows:
+
+```bash
+gh auth switch --hostname github.com --user YOUR_ACCOUNT
+```
+
+The deployment helper ignores `GITHUB_TOKEN` for this reason: an unrelated
+Codespaces or CI integration token can otherwise trigger a 403 even when `gh`
+shows a valid personal account. The account still needs **Actions: write** and
+access to the repository.
+
+If dispatch fails with `Must have admin rights to Repository`, the selected
+account may lack repository dispatch access or organization SSO authorization.
+Refresh its scopes and authorize it for the organization:
+
+```bash
+gh auth refresh -h github.com -s repo,workflow,read:org
+```
+
 List available releases:
 
 ```bash
