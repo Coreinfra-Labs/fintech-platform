@@ -2,10 +2,12 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const Joi = require('joi');
 const { User } = require('../models');
-const { createLogger } = require('fintech-shared-libs');
+const { createLogger, createCounter } = require('fintech-shared-libs');
 
 const router = express.Router();
 const logger = createLogger('Auth-Routes');
+const registrationAttempts = createCounter('user_registration_attempts', 'User registration attempts');
+const authenticationAttempts = createCounter('authentication_attempts', 'Authentication attempts');
 
 const registerSchema = Joi.object({
   email: Joi.string().email().required(),
@@ -25,11 +27,13 @@ router.post('/register', async (req, res) => {
   try {
     const { error, value } = registerSchema.validate(req.body);
     if (error) {
+      registrationAttempts.add(1, { outcome: 'validation_error' });
       return res.status(400).json({ error: error.details[0].message });
     }
 
     const existingUser = await User.findOne({ where: { email: value.email } });
     if (existingUser) {
+      registrationAttempts.add(1, { outcome: 'already_exists' });
       return res.status(400).json({ error: 'Email already registered' });
     }
 
@@ -48,6 +52,7 @@ router.post('/register', async (req, res) => {
     );
 
     logger.info(`User registered: ${user.id}`);
+    registrationAttempts.add(1, { outcome: 'success' });
 
     res.status(201).json({
       message: 'Registration successful',
@@ -60,6 +65,7 @@ router.post('/register', async (req, res) => {
       token,
     });
   } catch (error) {
+    registrationAttempts.add(1, { outcome: 'failure' });
     logger.error('Registration error:', error);
     res.status(500).json({ error: 'Registration failed' });
   }
@@ -70,16 +76,19 @@ router.post('/login', async (req, res) => {
   try {
     const { error, value } = loginSchema.validate(req.body);
     if (error) {
+      authenticationAttempts.add(1, { outcome: 'validation_error' });
       return res.status(400).json({ error: error.details[0].message });
     }
 
     const user = await User.findOne({ where: { email: value.email } });
     if (!user) {
+      authenticationAttempts.add(1, { outcome: 'invalid_credentials' });
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
     const validPassword = await user.comparePassword(value.password);
     if (!validPassword) {
+      authenticationAttempts.add(1, { outcome: 'invalid_credentials' });
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
@@ -90,6 +99,7 @@ router.post('/login', async (req, res) => {
     );
 
     logger.info(`User logged in: ${user.id}`);
+    authenticationAttempts.add(1, { outcome: 'success' });
 
     res.json({
       message: 'Login successful',
@@ -103,6 +113,7 @@ router.post('/login', async (req, res) => {
       token,
     });
   } catch (error) {
+    authenticationAttempts.add(1, { outcome: 'failure' });
     logger.error('Login error:', error);
     res.status(500).json({ error: 'Login failed' });
   }

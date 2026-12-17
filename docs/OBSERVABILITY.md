@@ -17,7 +17,7 @@ flowchart LR
     Ledger[ledger-service] --> OTel
     DLQ[dlq-processor] --> OTel
     NIBSS[nibss-mock] --> OTel
-    OTel --> Tempo[Tempo]
+    OTel --> Jaeger[Jaeger]
     OTel --> Prom[Prometheus]
     OTel --> Logs[Elasticsearch]
     Fluent[Fluent Bit] --> Logs
@@ -128,7 +128,7 @@ The OTel Collector should receive OTLP on:
 
 It should export:
 
-- traces to Tempo
+- traces to Jaeger
 - metrics to Prometheus
 - logs to the logging path that is configured for the environment
 

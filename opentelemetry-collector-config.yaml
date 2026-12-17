@@ -13,7 +13,7 @@ exporters:
     endpoint: "0.0.0.0:8889"
     namespace: fintech_platform
   otlp:
-    endpoint: tempo:4317
+    endpoint: jaeger:4317
     tls:
       insecure: true
 

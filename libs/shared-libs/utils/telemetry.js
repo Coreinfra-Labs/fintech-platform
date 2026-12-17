@@ -20,7 +20,7 @@ const getResourceAttributes = (serviceName) => ({
 const initTelemetry = ({ serviceName, metricsPort = 9464 } = {}) => {
   const resolvedServiceName = getServiceName(serviceName || 'fintech-service');
   const traceExporter = new OTLPTraceExporter({
-    url: process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://otel-collector:4317',
+    url: process.env.OTEL_EXPORTER_OTLP_ENDPOINT || 'http://opentelemetry-collector.monitoring.svc.cluster.local:4317',
     headers: {
       'x-otel-service-name': resolvedServiceName,
     },
@@ -60,9 +60,21 @@ const initTelemetry = ({ serviceName, metricsPort = 9464 } = {}) => {
   };
 };
 
+const createCounter = (name, description) => {
+  const meter = api.metrics.getMeter(process.env.OTEL_SERVICE_NAME || 'fintech-service');
+  return meter.createCounter(name, { description });
+};
+
+const createHistogram = (name, description, unit = 'ms') => {
+  const meter = api.metrics.getMeter(process.env.OTEL_SERVICE_NAME || 'fintech-service');
+  return meter.createHistogram(name, { description, unit });
+};
+
 module.exports = {
   api,
   initTelemetry,
   getServiceName,
   getResourceAttributes,
+  createCounter,
+  createHistogram,
 };
